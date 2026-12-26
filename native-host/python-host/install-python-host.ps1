@@ -8,27 +8,85 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $pythonHostDir = $PSScriptRoot
-$repoRoot = Split-Path $pythonHostDir -Parent
 if (-not (Test-Path -LiteralPath $PublishDir)) {
   New-Item -ItemType Directory -Path $PublishDir -Force | Out-Null
 }
 
-# 1. host.py next to the launcher exe
+function Resolve-PythonExe {
+  param([string]$Command, [string[]]$Prefix = @())
+
+  $cmd = Get-Command $Command -All -ErrorAction SilentlyContinue
+  foreach ($entry in $cmd) {
+    $candidate = $entry.Source
+    # Skip the Microsoft Store alias: it opens the Store instead of running Python.
+    if ($candidate -match '\\WindowsApps\\') { continue }
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    $output = & $candidate @Prefix -c "import sys; assert sys.version_info >= (3, 8); print(sys.executable)" 2>$null
+    if ($LASTEXITCODE -eq 0 -and $output) {
+      $realExe = @($output)[-1].Trim()
+      if ($realExe -and (Test-Path -LiteralPath $realExe -PathType Leaf)) {
+        return $realExe
+      }
+    }
+  }
+  return $null
+}
+
+# 1. Locate a working Python 3.8+ (prefer the one explicitly configured).
+$pythonExe = $null
+$envPython = [Environment]::GetEnvironmentVariable("YTDLP_HOST_PYTHON", "User")
+if (-not [string]::IsNullOrWhiteSpace($envPython) -and
+    (Test-Path -LiteralPath $envPython -PathType Leaf) -and
+    $envPython -notmatch '\\WindowsApps\\') {
+  $pythonExe = $envPython
+}
+if (-not $pythonExe) { $pythonExe = Resolve-PythonExe "python" }
+if (-not $pythonExe) { $pythonExe = Resolve-PythonExe "python3" }
+if (-not $pythonExe) { $pythonExe = Resolve-PythonExe "py" @("-3") }
+if (-not $pythonExe) {
+  throw "No working Python 3.8+ found in PATH. Install Python 3.8+ from https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), then run this file again."
+}
+
+# Prefer pythonw.exe so no console window appears when Chrome starts the host.
+$pythonw = Join-Path (Split-Path $pythonExe -Parent) "pythonw.exe"
+if (Test-Path -LiteralPath $pythonw -PathType Leaf) {
+  $launcherPython = $pythonw
+} else {
+  $launcherPython = $pythonExe
+}
+[Environment]::SetEnvironmentVariable("YTDLP_HOST_PYTHON", $launcherPython, "User")
+
+Write-Host "Using Python: $pythonExe"
+
+# 2. host.py next to the launcher exe
 Copy-Item -LiteralPath (Join-Path $pythonHostDir "host.py") `
   -Destination (Join-Path $PublishDir "host.py") -Force
 
-# 2. build launcher if missing
+# 3. build launcher if missing (uses the .NET Framework csc.exe that ships
+# with Windows). Skip rebuild when present: overwriting a running host fails
+# while Chrome/Edge has it open, and Launcher.cs does not change between releases.
 $exe = Join-Path $PublishDir "YouTubeYtDlpHost.exe"
 if (-not (Test-Path -LiteralPath $exe)) {
-  $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-  if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found: $csc" }
-  & $csc /nologo /target:winexe /out:$exe (Join-Path $pythonHostDir "Launcher.cs")
-  if ($LASTEXITCODE -ne 0) { throw "csc build failed." }
+  $csc = @(
+    (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    (Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+  ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (-not $csc) {
+    throw "csc.exe (.NET Framework) not found and $exe does not exist. Install .NET Framework 4.x or the .NET 8 SDK."
+  }
+  $tmpExe = Join-Path $PublishDir "YouTubeYtDlpHost.tmp.exe"
+  if (Test-Path -LiteralPath $tmpExe) { Remove-Item -LiteralPath $tmpExe -Force }
+  & $csc /nologo /target:winexe /out:$tmpExe (Join-Path $pythonHostDir "Launcher.cs")
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmpExe)) {
+    throw "csc build failed ($csc)."
+  }
+  Move-Item -LiteralPath $tmpExe -Destination $exe -Force
 }
 
-# 3. locate yt-dlp
+# 4. locate yt-dlp
 if ([string]::IsNullOrWhiteSpace($YtDlpPath)) {
   $envYt = [Environment]::GetEnvironmentVariable("YTDLP_PATH", "User")
   if (-not [string]::IsNullOrWhiteSpace($envYt) -and (Test-Path -LiteralPath $envYt)) {
@@ -38,8 +96,11 @@ if ([string]::IsNullOrWhiteSpace($YtDlpPath)) {
     if ($cmd) { $YtDlpPath = $cmd.Source }
   }
 }
+if ([string]::IsNullOrWhiteSpace($YtDlpPath)) {
+  Write-Warning "yt-dlp was not found in PATH. Install yt-dlp (e.g. 'winget install yt-dlp.yt-dlp') or set YTDLP_PATH before downloading."
+}
 
-# 3a. locate ffmpeg (needed for merging video+audio)
+# 5. locate ffmpeg (needed for merging video+audio)
 if ([string]::IsNullOrWhiteSpace($FfmpegPath)) {
   $envFf = [Environment]::GetEnvironmentVariable("FFMPEG_PATH", "User")
   if (-not [string]::IsNullOrWhiteSpace($envFf) -and (Test-Path -LiteralPath $envFf)) {
@@ -53,44 +114,40 @@ if ([string]::IsNullOrWhiteSpace($FfmpegPath)) {
   Write-Warning "ffmpeg was not found in PATH. Merging video+audio will fail. Install ffmpeg (e.g. 'winget install Gyan.FFmpeg') or pass -FfmpegPath <path>."
 }
 
-# 3b. the launcher runs host.py via pythonw.exe/python.exe on PATH at runtime
-if (-not (Get-Command pythonw.exe -ErrorAction SilentlyContinue) -and -not (Get-Command python.exe -ErrorAction SilentlyContinue)) {
-  Write-Warning "Neither pythonw.exe nor python.exe was found in PATH. The host will fail at runtime. Install Python 3.8+ (tick 'Add python.exe to PATH') or set the YTDLP_HOST_PYTHON environment variable to python.exe."
-}
-
-# 4. manifest
+# 6. manifest (no UTF-8 BOM - Chrome rejects a BOM in native host manifests)
 $manifestPath = Join-Path $PublishDir "com.fengj.youtube_ytdlp.json"
-$manifest = @{
+$manifest = [ordered]@{
   name = "com.fengj.youtube_ytdlp"
   description = "Native host for downloading YouTube videos with yt-dlp"
   path = (Get-Item -LiteralPath $exe).FullName
   type = "stdio"
   allowed_origins = @("chrome-extension://$ExtensionId/")
 } | ConvertTo-Json -Depth 4
-Set-Content -LiteralPath $manifestPath -Value $manifest -Encoding UTF8
+[IO.File]::WriteAllText($manifestPath, $manifest + "`n", $utf8NoBom)
 
-# 5. register for Chrome, Edge, Brave, Vivaldi, Opera, Yandex and Chromium fallback
+# 7. register for Chrome, Edge, Brave, Vivaldi, Opera, Yandex and Chromium fallback
 # (HKCU, no admin needed). Vivaldi key verified against prior working setup;
 # Opera also reads the Chrome key, its own keys are added as well;
 # Yandex uses both variants since its exact lookup is undocumented;
 # Chromium/Chrome keys serve as fallback for all Chromium forks.
-$hosts = @(
-  "HKCU\Software\Google\Chrome\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Vivaldi\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Opera Software\Opera Stable\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Opera Software\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Chromium\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Yandex\YandexBrowser\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Yandex\NativeMessagingHosts\com.fengj.youtube_ytdlp"
+$browserKeys = @(
+  "Google\Chrome",
+  "Microsoft\Edge",
+  "BraveSoftware\Brave-Browser",
+  "Vivaldi",
+  "Opera Software\Opera Stable",
+  "Opera Software",
+  "Chromium",
+  "Yandex\YandexBrowser",
+  "Yandex"
 )
-foreach ($key in $hosts) {
-  & reg.exe add $key /ve /t REG_SZ /d "$manifestPath" /f | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "Failed to register native host: $key" }
+foreach ($browser in $browserKeys) {
+  $key = "HKCU:\Software\$browser\NativeMessagingHosts\com.fengj.youtube_ytdlp"
+  New-Item -Path $key -Force | Out-Null
+  Set-ItemProperty -Path $key -Name '(Default)' -Value $manifestPath
 }
 
-# 6. persist YTDLP_PATH / FFMPEG_PATH
+# 8. persist YTDLP_PATH / FFMPEG_PATH / YTDLP_HOST_PYTHON
 if (-not [string]::IsNullOrWhiteSpace($YtDlpPath)) {
   [Environment]::SetEnvironmentVariable("YTDLP_PATH", $YtDlpPath, "User")
 }
@@ -102,6 +159,8 @@ Write-Host "Installed native host manifest:"
 Write-Host $manifestPath
 Write-Host "Extension ID:"
 Write-Host $ExtensionId
+Write-Host "Host Python:"
+Write-Host $launcherPython
 if (-not [string]::IsNullOrWhiteSpace($YtDlpPath)) {
   Write-Host "yt-dlp path:"
   Write-Host $YtDlpPath

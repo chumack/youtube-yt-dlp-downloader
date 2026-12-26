@@ -9,9 +9,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PUBLISH_DIR="${PUBLISH_DIR:-"$(cd "$SCRIPT_DIR/.." && pwd)/publish"}"
 HOST_NAME="com.fengj.youtube_ytdlp"
 
-PYTHON_BIN="${YTDLP_HOST_PYTHON:-$(command -v python3 || true)}"
-if [[ -z "$PYTHON_BIN" ]]; then
-  echo "ERROR: python3 not found in PATH. Install Python 3.8+ and retry." >&2
+PYTHON_BIN="${YTDLP_HOST_PYTHON:-$(command -v python3 || command -v python || true)}"
+if [[ -z "$PYTHON_BIN" ]] ||
+   ! "$PYTHON_BIN" -c 'import sys; assert sys.version_info >= (3, 8)' >/dev/null 2>&1; then
+  echo "ERROR: no working Python 3.8+ found in PATH. Install Python 3.8+ and retry." >&2
   exit 1
 fi
 
@@ -20,6 +21,13 @@ cp -f "$SCRIPT_DIR/host.py" "$PUBLISH_DIR/host.py"
 chmod +x "$PUBLISH_DIR/host.py"
 
 HOST_EXE="$PUBLISH_DIR/YouTubeYtDlpHost"
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+HOST_EXE_JSON="$(json_escape "$HOST_EXE")"
 cat > "$HOST_EXE" <<WRAPPER
 #!/usr/bin/env bash
 exec "$PYTHON_BIN" "$PUBLISH_DIR/host.py"
@@ -81,7 +89,7 @@ for MANIFEST_DIR in "${CONFIG_BASES[@]}"; do
 {
   "name": "$HOST_NAME",
   "description": "Native host for downloading YouTube videos with yt-dlp",
-  "path": "$HOST_EXE",
+  "path": "$HOST_EXE_JSON",
   "type": "stdio",
   "allowed_origins": [
     "chrome-extension://$EXTENSION_ID/"

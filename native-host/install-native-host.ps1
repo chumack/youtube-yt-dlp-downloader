@@ -5,14 +5,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-if (-not (Test-Path $PublishDir)) {
+if (-not (Test-Path -LiteralPath $PublishDir)) {
   throw "Publish directory not found: $PublishDir. Run build-host.ps1 first."
 }
 
-$exe = Get-ChildItem -LiteralPath $PublishDir -Filter "YouTubeYtDlpHost.exe" | Select-Object -First 1
+$exe = Get-ChildItem -LiteralPath $PublishDir -Filter "YouTubeYtDlpHost.exe" -File | Select-Object -First 1
 if (-not $exe) {
-  throw "YouTubeYtDlpHost.exe not found in $PublishDir. Build the host first."
+  throw "YouTubeYtDlpHost.exe not found in $PublishDir. Build the host first, or install the Python host instead: .\python-host\install-python-host.ps1"
 }
 
 if ([string]::IsNullOrWhiteSpace($YtDlpPath)) {
@@ -23,37 +24,45 @@ if ([string]::IsNullOrWhiteSpace($YtDlpPath)) {
 }
 
 $manifestPath = Join-Path $PublishDir "com.fengj.youtube_ytdlp.json"
-$manifest = @{
+$manifest = [ordered]@{
   name = "com.fengj.youtube_ytdlp"
   description = "Native host for downloading YouTube videos with yt-dlp"
   path = $exe.FullName
   type = "stdio"
   allowed_origins = @("chrome-extension://$ExtensionId/")
 } | ConvertTo-Json -Depth 4
+# Chrome rejects a native host manifest with a UTF-8 BOM; write without one.
+[IO.File]::WriteAllText($manifestPath, $manifest + "`n", $utf8NoBom)
 
-Set-Content -LiteralPath $manifestPath -Value $manifest -Encoding UTF8
-
-# Register for all major Chromium browsers (HKCU, no admin needed).
+# Register for Chromium browsers under HKCU (no admin needed).
+# Using the registry provider (not reg.exe) handles paths with spaces or '&'.
 # Opera also reads the Chrome key; Yandex uses both variants since its
 # exact lookup is undocumented; the rest use their vendor keys.
-$hosts = @(
-  "HKCU\Software\Google\Chrome\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Chromium\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Vivaldi\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Opera Software\Opera Stable\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Opera Software\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Yandex\YandexBrowser\NativeMessagingHosts\com.fengj.youtube_ytdlp",
-  "HKCU\Software\Yandex\NativeMessagingHosts\com.fengj.youtube_ytdlp"
+$browserKeys = @(
+  "Google\Chrome",
+  "Chromium",
+  "Microsoft\Edge",
+  "BraveSoftware\Brave-Browser",
+  "Vivaldi",
+  "Opera Software\Opera Stable",
+  "Opera Software",
+  "Yandex\YandexBrowser",
+  "Yandex"
 )
-foreach ($key in $hosts) {
-  & reg.exe add $key /ve /t REG_SZ /d "$manifestPath" /f | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "Failed to register native host: $key" }
+foreach ($browser in $browserKeys) {
+  $key = "HKCU:\Software\$browser\NativeMessagingHosts\com.fengj.youtube_ytdlp"
+  New-Item -Path $key -Force | Out-Null
+  Set-ItemProperty -Path $key -Name '(Default)' -Value $manifestPath
 }
 
 if (-not [string]::IsNullOrWhiteSpace($YtDlpPath)) {
   [Environment]::SetEnvironmentVariable("YTDLP_PATH", $YtDlpPath, "User")
+} else {
+  Write-Warning "yt-dlp was not found in PATH. Install yt-dlp or set YTDLP_PATH before downloading."
+}
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and
+    -not [Environment]::GetEnvironmentVariable("FFMPEG_PATH", "User")) {
+  Write-Warning "ffmpeg was not found in PATH. Merging video+audio will fail; install ffmpeg or set FFMPEG_PATH."
 }
 
 Write-Host "Installed native host manifest:"

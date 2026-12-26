@@ -11,8 +11,8 @@
 - Любой Chromium-браузер с поддержкой Manifest V3
 - `yt-dlp` в `PATH` (или переменная `YTDLP_PATH`)
 - `ffmpeg` в `PATH` (слияние видео+аудио, извлечение MP3/M4A/Opus/WAV)
-- Для Python-хоста (рекомендуется): Python 3.8+
-- Для C#-хоста: .NET 8 SDK
+- Для Python-хоста (рекомендуется, без компиляции): Python 3.8+ (не заглушка Microsoft Store)
+- Для C#-хоста: именно .NET 8 **SDK** (одного runtime `dotnet.exe` недостаточно)
 
 ## 1. Установка расширения
 
@@ -33,9 +33,11 @@
 
 ## 2. Установка native-хоста (Windows)
 
-Проще всего — двойной клик по `Install-NativeHost.bat`: если найден .NET 8 SDK,
-соберёт и поставит C#-хост, иначе поставит Python-хост (нужны только
-Python 3.8+ и `yt-dlp`, компиляция не требуется).
+Проще всего — двойной клик по `Install-NativeHost.bat`: он проверяет наличие
+реального .NET 8 SDK (а не просто `dotnet.exe` от runtime), и если SDK есть —
+собирает и ставит C#-хост; при отсутствии SDK или ошибке сборки автоматически
+переходит на Python-хост (нужны только рабочий Python 3.8+ и `yt-dlp`,
+компиляция не требуется). Заглушка Python из Microsoft Store пропускается.
 
 Вручную, вариант Python (рекомендуется при отсутствии .NET SDK):
 
@@ -78,6 +80,8 @@ EXTENSION_ID=lgdfehfacdnpknkphkfmmollklciaaal ./native-host/install-native-host.
 ## Переменные окружения (оба хоста, все ОС)
 
 - `YTDLP_PATH` — путь к `yt-dlp`, если его нет в `PATH`.
+- `YTDLP_HOST_PYTHON` (Windows, Python-хост) — путь к `pythonw.exe`/`python.exe`;
+  установщик сохраняет найденный Python автоматически, чтобы лаунчер не зависел от `PATH`.
 - `FFMPEG_PATH` — путь к `ffmpeg`, если его нет в `PATH` (без него
   склейка видео+аудио невозможна).
 - `YTDLP_IP_VERSION=4|6` — принудительно зафиксировать семью IP вместо

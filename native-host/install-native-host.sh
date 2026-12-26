@@ -2,15 +2,24 @@
 set -euo pipefail
 
 EXTENSION_ID="${EXTENSION_ID:-lgdfehfacdnpknkphkfmmollklciaaal}"
-PUBLISH_DIR="${PUBLISH_DIR:-"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/publish"}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PUBLISH_DIR="${PUBLISH_DIR:-"$SCRIPT_DIR/publish"}"
 HOST_NAME="com.fengj.youtube_ytdlp"
 HOST_EXE="$PUBLISH_DIR/YouTubeYtDlpHost"
 
 if [[ ! -x "$HOST_EXE" ]]; then
-  echo "Native host executable not found: $HOST_EXE"
-  echo "Run ./native-host/build-host.sh first."
+  echo "Native host executable not found: $HOST_EXE" >&2
+  echo "Run ./native-host/build-host.sh first, or install the Python host: ./native-host/python-host/install-python-host.sh" >&2
   exit 1
 fi
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+HOST_EXE_JSON="$(json_escape "$HOST_EXE")"
 
 case "$(uname -s)" in
   Darwin)
@@ -36,7 +45,7 @@ case "$(uname -s)" in
     )
     ;;
   *)
-    echo "Unsupported OS: $(uname -s)"
+    echo "Unsupported OS: $(uname -s)" >&2
     exit 1
     ;;
 esac
@@ -49,7 +58,7 @@ for MANIFEST_DIR in "${CONFIG_BASES[@]}"; do
 {
   "name": "$HOST_NAME",
   "description": "Native host for downloading YouTube videos with yt-dlp",
-  "path": "$HOST_EXE",
+  "path": "$HOST_EXE_JSON",
   "type": "stdio",
   "allowed_origins": [
     "chrome-extension://$EXTENSION_ID/"
